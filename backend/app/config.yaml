@@ -1,0 +1,14 @@
+llm:
+  model_name: "gpt-5.1"
+  base_url: "https://api.codexzh.com/v1"
+  api_key: "sk-xVPD78oTZNlfOH9rRJP49WEIkmMwNnWzOzfjV9TdEkx4oYzt"
+  timeout: 30
+rag:
+  vector_store_dir: "app/data/vector_store/index.json"
+  chunk_size: 800
+  chunk_overlap: 200
+search:
+  enabled: true
+  provider: "duckduckgo"
+frontend:
+  api_base_url: "http://localhost:8000"
