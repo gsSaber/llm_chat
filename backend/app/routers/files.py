@@ -21,7 +21,10 @@ def get_file_service(request: Request) -> FileService:
 
 @router.post("/init", response_model=FileInitResponse)
 def init_file(payload: FileInitRequest, service: FileService = Depends(get_file_service)) -> FileInitResponse:
-    file_id = service.init_upload(payload.file_name, payload.file_size, payload.mime_type)
+    try:
+        file_id = service.init_upload(payload.conversation_id, payload.file_name, payload.file_size, payload.mime_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return FileInitResponse(file_id=file_id)
 
 

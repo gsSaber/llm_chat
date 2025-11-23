@@ -1,9 +1,10 @@
 const DB_NAME = "llm-chat-files";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE = "files";
 
 export interface StoredFileMeta {
   fileId: string;
+  conversationId: string;
   name: string;
   size: number;
   totalChunks: number;
@@ -15,10 +16,16 @@ export interface StoredFileMeta {
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
       const db = request.result;
-      if (!db.objectStoreNames.contains(STORE)) {
-        db.createObjectStore(STORE, { keyPath: "fileId" });
+      let store: IDBObjectStore;
+      if (event.oldVersion < 1 || !db.objectStoreNames.contains(STORE)) {
+        store = db.createObjectStore(STORE, { keyPath: "fileId" });
+      } else {
+        store = request.transaction!.objectStore(STORE);
+      }
+      if (event.oldVersion < 2 && !store.indexNames.contains("conversationId")) {
+        store.createIndex("conversationId", "conversationId", { unique: false });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -64,8 +71,14 @@ export async function getFile(fileId: string): Promise<StoredFileMeta | undefine
   return transact("readonly", (store) => store.get(fileId)) as Promise<StoredFileMeta | undefined>;
 }
 
-export async function listFiles(): Promise<StoredFileMeta[]> {
-  return transact("readonly", (store) => store.getAll()) as Promise<StoredFileMeta[]>;
+export async function listFiles(conversationId: string): Promise<StoredFileMeta[]> {
+  const records = (await transact("readonly", (store) => {
+    if (store.indexNames.contains("conversationId")) {
+      return store.index("conversationId").getAll(conversationId);
+    }
+    return store.getAll();
+  })) as StoredFileMeta[];
+  return records.filter((item) => item.conversationId === conversationId);
 }
 
 export async function deleteFile(fileId: string): Promise<void> {

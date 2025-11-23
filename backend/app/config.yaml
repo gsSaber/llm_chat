@@ -1,7 +1,7 @@
 llm:
-  model_name: "gpt-5.1"
-  base_url: "https://api.codexzh.com/v1"
-  api_key: "sk-xVPD78oTZNlfOH9rRJP49WEIkmMwNnWzOzfjV9TdEkx4oYzt"
+  model_name: "qwen3-max"
+  base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  api_key: "sk-5b848b4e4dca4299b570939338314bc8"
   timeout: 30
 rag:
   vector_store_dir: "app/data/vector_store/index.json"
@@ -9,6 +9,11 @@ rag:
   chunk_overlap: 200
 search:
   enabled: true
-  provider: "duckduckgo"
+  provider: "tavily"  # Options: "tavily", "google", "duckduckgo"
+  api_key: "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"  # Get your free API key from https://tavily.com
+  # For Google: also set search_engine_id (Custom Search Engine ID)
 frontend:
   api_base_url: "http://localhost:8000"
+realtime:
+  default_timezone: "Asia/Shanghai"
+  default_city: "上海"

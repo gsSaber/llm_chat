@@ -45,6 +45,7 @@ class ConversationDeleteResponse(BaseModel):
 
 
 class FileInitRequest(BaseModel):
+    conversation_id: str
     file_name: str
     file_size: int
     mime_type: Optional[str] = None

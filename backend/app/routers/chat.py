@@ -11,6 +11,7 @@ from ..models.schemas import (
     ConversationSummary,
 )
 from ..services.conversation_service import ConversationService
+from ..services.file_service import FileService
 from ..services.llm_service import LLMService
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -24,9 +25,25 @@ def get_llm_service(request: Request) -> LLMService:
     return request.app.state.llm_service
 
 
+def get_file_service(request: Request) -> FileService:
+    return request.app.state.file_service
+
+
 @router.post("/chat", response_model=ChatResponse)
-async def chat(payload: ChatRequest, llm: LLMService = Depends(get_llm_service)) -> ChatResponse:
-    return await llm.answer(payload.conversation_id, payload.message, payload.file_ids)
+async def chat(
+    payload: ChatRequest,
+    llm: LLMService = Depends(get_llm_service),
+    files: FileService = Depends(get_file_service),
+) -> ChatResponse:
+    file_ids = payload.file_ids or []
+    if file_ids:
+        if not payload.conversation_id:
+            raise HTTPException(status_code=400, detail="使用文件时必须提供 conversation_id")
+        try:
+            file_ids = files.ensure_conversation_scope(payload.conversation_id, file_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await llm.answer(payload.conversation_id, payload.message, file_ids)
 
 
 @router.post("/conversations", response_model=ConversationCreateResponse)

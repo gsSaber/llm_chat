@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import functools
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import yaml
 from pydantic import BaseModel, Field, ConfigDict
@@ -26,11 +26,18 @@ class RagConfig(BaseModel):
 
 class SearchConfig(BaseModel):
     enabled: bool = True
-    provider: str = "duckduckgo"
+    provider: str = "tavily"  # Options: "tavily", "google", "duckduckgo"
+    api_key: Optional[str] = None  # Required for tavily and google
+    search_engine_id: Optional[str] = None  # Required for google (Custom Search Engine ID)
 
 
 class FrontendConfig(BaseModel):
     api_base_url: str = "http://localhost:8000"
+
+
+class RealtimeConfig(BaseModel):
+    default_timezone: str = "Asia/Shanghai"
+    default_city: str = "上海"
 
 
 class AppConfig(BaseModel):
@@ -38,6 +45,7 @@ class AppConfig(BaseModel):
     rag: RagConfig
     search: SearchConfig = SearchConfig()
     frontend: FrontendConfig = FrontendConfig()
+    realtime: RealtimeConfig = RealtimeConfig()
 
 
 @functools.lru_cache(maxsize=1)

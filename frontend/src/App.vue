@@ -34,6 +34,7 @@
       <MessageInput
         ref="messageInput"
         :api-base="apiBase"
+        :conversation-id="activeConversationId"
         :disabled="sending"
         @send="handleSend"
         @error="notify"
@@ -73,6 +74,10 @@ onMounted(async () => {
 async function fetchConversations() {
   const resp = await api.get<ConversationSummary[]>("/conversations");
   conversations.value = resp.data;
+  if (!resp.data.length && !activeConversationId.value) {
+    await createConversation();
+    return;
+  }
   if (!activeConversationId.value && resp.data.length) {
     await selectConversation(resp.data[0].id);
   }

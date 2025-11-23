@@ -4,7 +4,7 @@ import base64
 import json
 from pathlib import Path
 from threading import Lock
-from typing import Dict
+from typing import Dict, Iterable
 from uuid import uuid4
 
 from .rag_service import RagService
@@ -31,11 +31,14 @@ class FileService:
     def _write_meta(self, payload: Dict[str, dict]) -> None:
         self._meta_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2))
 
-    def init_upload(self, file_name: str, file_size: int, mime_type: str | None) -> str:
+    def init_upload(self, conversation_id: str, file_name: str, file_size: int, mime_type: str | None) -> str:
+        if not conversation_id:
+            raise ValueError("conversation_id is required")
         file_id = uuid4().hex
         with self._lock:
             meta = self._read_meta()
             meta[file_id] = {
+                "conversation_id": conversation_id,
                 "file_name": file_name,
                 "file_size": file_size,
                 "mime_type": mime_type,
@@ -108,6 +111,22 @@ class FileService:
             folder.rmdir()
         self._rag.drop_file(file_id)
         return True
+
+    def ensure_conversation_scope(self, conversation_id: str, file_ids: Iterable[str]) -> list[str]:
+        if not conversation_id:
+            raise ValueError("conversation_id is required when using files")
+        meta = self._read_meta()
+        allowed: list[str] = []
+        for fid in file_ids:
+            record = meta.get(fid)
+            if not record:
+                raise ValueError(f"文件 {fid} 不存在")
+            if record.get("conversation_id") != conversation_id:
+                raise ValueError("文件不属于当前对话")
+            if record.get("status") != "ready":
+                raise ValueError("文件尚未就绪")
+            allowed.append(fid)
+        return allowed
 
 
 __all__ = ["FileService"]

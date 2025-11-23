@@ -20,7 +20,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import axios from "axios";
 import FileUploadManager from "./FileUploadManager.vue";
 import type { UploadEntry } from "../types";
@@ -28,7 +28,7 @@ import { deleteFile as deleteMeta, listFiles, saveFile, type StoredFileMeta } fr
 
 const CHUNK_SIZE = 1024 * 1024; // 1MB
 
-const props = defineProps<{ apiBase: string; disabled?: boolean }>();
+const props = defineProps<{ apiBase: string; conversationId?: string | null; disabled?: boolean }>();
 const emit = defineEmits<{ (e: "send", payload: { text: string; fileIds: string[] }): void; (e: "error", msg: string): void }>();
 
 const api = axios.create({ baseURL: props.apiBase || "/api" });
@@ -39,11 +39,13 @@ const fileInput = ref<HTMLInputElement | null>(null);
 
 const busy = computed(() => uploadEntries.value.some((entry) => entry.status !== "ready"));
 
-onMounted(async () => {
-  const cached = await listFiles();
-  uploadEntries.value = cached.map((meta) => toUploadEntry(meta));
-  cached.filter((meta) => meta.status !== "ready").forEach((meta) => uploadFile(meta));
-});
+watch(
+  () => props.conversationId,
+  (id) => {
+    void loadFiles(id);
+  },
+  { immediate: true }
+);
 
 function toUploadEntry(meta: StoredFileMeta): UploadEntry {
   return {
@@ -72,7 +74,13 @@ async function handleFileChange(event: Event) {
 }
 
 async function processFile(file: File) {
+  const conversationId = props.conversationId;
+  if (!conversationId) {
+    emit("error", "请先选择或创建一个对话");
+    return;
+  }
   const initResp = await api.post("/files/init", {
+    conversation_id: conversationId,
     file_name: file.name,
     file_size: file.size,
     mime_type: file.type || null,
@@ -82,6 +90,7 @@ async function processFile(file: File) {
   const buffer = await file.arrayBuffer();
   const meta: StoredFileMeta = {
     fileId,
+    conversationId,
     name: file.name,
     size: file.size,
     totalChunks,
@@ -168,6 +177,16 @@ function handleKeydown(event: KeyboardEvent) {
     event.preventDefault();
     handleSend();
   }
+}
+
+async function loadFiles(conversationId?: string | null) {
+  if (!conversationId) {
+    uploadEntries.value = [];
+    return;
+  }
+  const cached = await listFiles(conversationId);
+  uploadEntries.value = cached.map((meta) => toUploadEntry(meta));
+  cached.filter((meta) => meta.status !== "ready").forEach((meta) => uploadFile(meta));
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {

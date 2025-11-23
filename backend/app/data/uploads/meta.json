@@ -1,1 +1,14 @@
-{}
+{
+  "3828979e5ddd4a7dac0138f9932c986d": {
+    "conversation_id": "687855439b74420c86b6ae75c96d1d9d",
+    "file_name": "新简历.pdf",
+    "file_size": 255112,
+    "mime_type": "application/pdf",
+    "uploaded_chunks": [
+      0
+    ],
+    "total_chunks": 1,
+    "status": "ready",
+    "path": "/home/zht/workspace/llm_chat/backend/app/data/uploads/3828979e5ddd4a7dac0138f9932c986d__新简历.pdf"
+  }
+}
