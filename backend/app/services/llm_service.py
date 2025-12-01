@@ -4,10 +4,11 @@ import asyncio
 from datetime import date, datetime
 import logging
 import re
-from typing import Iterable, Optional
+from typing import AsyncIterator, Iterable, Optional
 from urllib.parse import quote
 from uuid import uuid4
 import os
+from langchain.callbacks.streaming_aiter import AsyncIteratorCallbackHandler
 from langchain_tavily import TavilySearch
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.messages import SystemMessage, ToolMessage
@@ -56,29 +57,36 @@ class LLMService:
         self._build_agent()
 
     async def answer(self, conversation_id: Optional[str], question: str, file_ids: Iterable[str]) -> ChatResponse:
-        convo_id = conversation_id or self._convos.create_conversation()
-        lc_messages = self._get_lc_messages(convo_id)
-        user_msg = Message(id=uuid4().hex, role="user", content=question)
-        self._convos.append_message(convo_id, user_msg)
-        lc_messages.append(HumanMessage(content=question))
-        payload_messages = list(lc_messages)
-        file_scope = list(file_ids or [])
-        question_for_rag = await self._rewrite_question(payload_messages) if file_scope else question
-        rag_note = self._build_rag_note(question_for_rag, file_scope)
-        if rag_note:
-            insert_at = len(payload_messages) - 1
-            payload_messages.insert(insert_at, SystemMessage(content=rag_note))
-
+        convo_id, payload_messages = await self._prepare_payload(conversation_id, question, file_ids)
         agent_answer = await self.agent.ainvoke({"messages": payload_messages})
-        agent_answer_message = agent_answer.get("messages", [])
-        message_content = None
-        if(agent_answer_message):
-            final_response = agent_answer_message[-1]
-            if hasattr(final_response, "content"):
-                message_content = final_response.content
-            else:
-                message_content = str(final_response)
+        message_content = self._extract_message_content(agent_answer)
         return self._finalize_answer(convo_id, message_content, [])
+
+    async def stream_answer(
+        self, conversation_id: Optional[str], question: str, file_ids: Iterable[str]
+    ) -> tuple[str, AsyncIterator[str]]:
+        convo_id, payload_messages = await self._prepare_payload(conversation_id, question, file_ids)
+        handler = AsyncIteratorCallbackHandler()
+        agent_task = asyncio.create_task(
+            self.agent.ainvoke({"messages": payload_messages}, config={"callbacks": [handler]})
+        )
+        streamed_chunks: list[str] = []
+
+        async def iterator() -> AsyncIterator[str]:
+            nonlocal streamed_chunks
+            try:
+                async for token in handler.aiter():
+                    if token:
+                        streamed_chunks.append(token)
+                        yield token
+            finally:
+                agent_answer = await agent_task
+                message_content = self._extract_message_content(agent_answer)
+                if message_content is None:
+                    message_content = "".join(streamed_chunks)
+                self._finalize_answer(convo_id, message_content, [])
+
+        return convo_id, iterator()
 
     def _build_agent(self):  # pragma: no cover - integration tested via FastAPI layer
         self._llm = ChatOpenAI(
@@ -87,6 +95,7 @@ class LLMService:
             base_url=self._cfg.llm.base_url,
             timeout=self._cfg.llm.timeout,
             temperature=0,
+            streaming=True,
         )
 
         default_timezone = self._cfg.realtime.default_timezone or "Asia/Shanghai"
@@ -271,6 +280,32 @@ class LLMService:
             return None
         formatted = "\n\n".join(f"{idx}. {snippet}" for idx, snippet in enumerate(snippets, start=1))
         return "以下是用户上传文件中的相关片段，请结合回答：\n" + formatted
+
+    async def _prepare_payload(
+        self, conversation_id: Optional[str], question: str, file_ids: Iterable[str]
+    ) -> tuple[str, list]:
+        convo_id = conversation_id or self._convos.create_conversation()
+        lc_messages = self._get_lc_messages(convo_id)
+        user_msg = Message(id=uuid4().hex, role="user", content=question)
+        self._convos.append_message(convo_id, user_msg)
+        lc_messages.append(HumanMessage(content=question))
+        payload_messages = list(lc_messages)
+        file_scope = list(file_ids or [])
+        question_for_rag = await self._rewrite_question(payload_messages) if file_scope else question
+        rag_note = self._build_rag_note(question_for_rag, file_scope)
+        if rag_note:
+            insert_at = len(payload_messages) - 1
+            payload_messages.insert(insert_at, SystemMessage(content=rag_note))
+        return convo_id, payload_messages
+
+    def _extract_message_content(self, agent_answer: dict) -> Optional[str]:
+        agent_answer_message = agent_answer.get("messages", []) if isinstance(agent_answer, dict) else []
+        if agent_answer_message:
+            final_response = agent_answer_message[-1]
+            if hasattr(final_response, "content"):
+                return final_response.content
+            return str(final_response)
+        return None
 
     async def _rewrite_question(self, lc_messages: list) -> str:
         latest = getattr(lc_messages[-1], "content", "") if lc_messages else ""

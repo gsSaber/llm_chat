@@ -12,8 +12,6 @@ search:
   provider: "tavily"  # Options: "tavily", "google", "duckduckgo"
   api_key: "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"  # Get your free API key from https://tavily.com
   # For Google: also set search_engine_id (Custom Search Engine ID)
-frontend:
-  api_base_url: "http://localhost:8000"
 realtime:
   default_timezone: "Asia/Shanghai"
   default_city: "上海"

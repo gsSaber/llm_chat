@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from ..models.schemas import (
     ChatRequest,
@@ -44,6 +47,35 @@ async def chat(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     return await llm.answer(payload.conversation_id, payload.message, file_ids)
+
+
+@router.post("/chat/stream")
+async def chat_stream(
+    payload: ChatRequest,
+    llm: LLMService = Depends(get_llm_service),
+    files: FileService = Depends(get_file_service),
+):
+    file_ids = payload.file_ids or []
+    if file_ids:
+        if not payload.conversation_id:
+            raise HTTPException(status_code=400, detail="使用文件时必须提供 conversation_id")
+        try:
+            file_ids = files.ensure_conversation_scope(payload.conversation_id, file_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    convo_id, stream = await llm.stream_answer(payload.conversation_id, payload.message, file_ids)
+
+    async def event_stream():
+        meta = json.dumps({"conversation_id": convo_id})
+        yield f"event:meta\ndata:{meta}\n\n"
+        async for chunk in stream:
+            if chunk:
+                data = json.dumps({"delta": chunk})
+                yield f"event:token\ndata:{data}\n\n"
+        yield f"event:done\ndata:{meta}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 @router.post("/conversations", response_model=ConversationCreateResponse)

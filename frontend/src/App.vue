@@ -50,7 +50,7 @@ import axios from "axios";
 import ConversationList from "./components/ConversationList.vue";
 import ChatWindow from "./components/ChatWindow.vue";
 import MessageInput from "./components/MessageInput.vue";
-import type { ChatResponse, ConversationDetail, ConversationSummary, Message } from "./types";
+import type { ConversationDetail, ConversationSummary, Message } from "./types";
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "/api";
 const api = axios.create({ baseURL: apiBase });
@@ -98,21 +98,22 @@ async function createConversation() {
 
 async function handleSend(payload: { text: string; fileIds: string[] }) {
   let optimisticMessageId: string | null = null;
+  let assistantMessageId: string | null = null;
   try {
     sending.value = true;
     await ensureActiveConversation();
     optimisticMessageId = addLocalMessage(payload.text);
-    const resp = await api.post<ChatResponse>("/chat", {
-      conversation_id: activeConversationId.value,
-      message: payload.text,
-      file_ids: payload.fileIds,
-    });
-    await selectConversation(resp.data.conversation_id);
+    assistantMessageId = addAssistantPlaceholder();
+    const finalConversationId = await streamReply(payload, assistantMessageId);
+    await selectConversation(finalConversationId);
     await fetchConversations();
     messageInput.value?.reset();
   } catch (error) {
     if (optimisticMessageId) {
       removeLocalMessage(optimisticMessageId);
+    }
+    if (assistantMessageId) {
+      removeLocalMessage(assistantMessageId);
     }
     notify("发送失败，请稍后重试");
     console.error(error);
@@ -136,6 +137,24 @@ function addLocalMessage(content: string): string {
   };
   messages.value = [...messages.value, optimistic];
   return tempId;
+}
+
+function addAssistantPlaceholder(): string {
+  const tempId = generateTempId();
+  const placeholder: Message = {
+    id: tempId,
+    role: "assistant",
+    content: "",
+    created_at: new Date().toISOString(),
+  };
+  messages.value = [...messages.value, placeholder];
+  return tempId;
+}
+
+function appendToMessage(id: string, delta: string) {
+  messages.value = messages.value.map((msg) =>
+    msg.id === id ? { ...msg, content: `${msg.content ?? ""}${delta}` } : msg
+  );
 }
 
 function removeLocalMessage(id: string) {
@@ -172,6 +191,101 @@ async function handleDeleteConversation(id: string) {
     notify("删除对话失败，请稍后再试");
     console.error(error);
   }
+}
+
+async function streamReply(payload: { text: string; fileIds: string[] }, assistantMessageId: string): Promise<string> {
+  const conversationIdForRequest = activeConversationId.value;
+  const resp = await fetch(`${apiBase}/chat/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversation_id: conversationIdForRequest,
+      message: payload.text,
+      file_ids: payload.fileIds,
+    }),
+  });
+
+  if (!resp.ok || !resp.body) {
+    throw new Error("streaming response unavailable");
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalConversationId = conversationIdForRequest ?? null;
+
+  const processBuffer = () => {
+    let idx;
+    while ((idx = buffer.indexOf("\n\n")) !== -1) {
+      const rawEvent = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      handleSseEvent(rawEvent);
+    }
+  };
+
+  const handleSseEvent = (chunk: string) => {
+    if (!chunk.trim()) return;
+    const lines = chunk.split(/\n/);
+    let eventType = "message";
+    let data = "";
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventType = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        data += line.slice(5).replace(/^\s?/, "");
+      }
+    }
+
+    if (!data) {
+      return;
+    }
+
+    if (eventType === "meta") {
+      try {
+        const parsed = JSON.parse(data);
+        if (parsed.conversation_id) {
+          finalConversationId = parsed.conversation_id;
+          if (!activeConversationId.value) {
+            activeConversationId.value = parsed.conversation_id;
+          }
+        }
+      } catch (error) {
+        console.warn("meta event parse error", error);
+      }
+      return;
+    }
+
+    if (eventType === "token") {
+      try {
+        const parsed = JSON.parse(data);
+        if (parsed.delta && assistantMessageId) {
+          appendToMessage(assistantMessageId, parsed.delta);
+        }
+      } catch (error) {
+        console.warn("token event parse error", error);
+      }
+      return;
+    }
+    if (eventType === "done") {
+      return;
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (value) {
+      buffer += decoder.decode(value, { stream: true });
+      processBuffer();
+    }
+    if (done) break;
+  }
+  buffer += decoder.decode();
+  processBuffer();
+
+  if (!finalConversationId) {
+    throw new Error("missing conversation id");
+  }
+  return finalConversationId;
 }
 
 function notify(message: string) {
