@@ -64,7 +64,7 @@ async def chat_stream(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    convo_id, stream = await llm.stream_answer(payload.conversation_id, payload.message, file_ids)
+    convo_id, stream = await llm.stream_answer(payload.conversation_id, payload.message, file_ids)# 此处的stream是一个异步生成器
 
     async def event_stream():
         meta = json.dumps({"conversation_id": convo_id})
