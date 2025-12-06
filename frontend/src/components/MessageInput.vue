@@ -10,6 +10,21 @@
       <FileUploadManager :files="uploadEntries" @remove="handleRemove" />
       <div class="actions">
         <input ref="fileInput" type="file" multiple hidden @change="handleFileChange" />
+        <button
+          type="button"
+          class="mic-btn"
+          :class="{ active: listening }"
+          :aria-pressed="listening"
+          :disabled="disabled"
+          @click="toggleVoiceInput"
+          aria-label="语音输入"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+            <path
+              d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a1 1 0 1 0-2 0 3 3 0 0 1-6 0 1 1 0 0 0-2 0 5 5 0 0 0 4 4.9V19h-2a1 1 0 0 0 0 2h6a1 1 0 1 0 0-2h-2v-2.1A5 5 0 0 0 17 12Z"
+            />
+          </svg>
+        </button>
         <button type="button" @click="triggerFile" :disabled="disabled">上传文件</button>
         <button type="button" class="send-btn" @click="handleSend" :disabled="disabled">
           {{ disabled ? "发送中" : "发送" }}
@@ -20,7 +35,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import axios from "axios";
 import FileUploadManager from "./FileUploadManager.vue";
 import type { UploadEntry } from "../types";
@@ -36,6 +51,9 @@ const api = axios.create({ baseURL: props.apiBase || "/api" });
 const message = ref("");
 const uploadEntries = ref<UploadEntry[]>([]);
 const fileInput = ref<HTMLInputElement | null>(null);
+const listening = ref(false);
+let recognition: SpeechRecognition | null = null;
+let bufferedMessage = "";
 
 const busy = computed(() => uploadEntries.value.some((entry) => entry.status !== "ready"));
 
@@ -172,6 +190,111 @@ async function handleSend() {
   emit("send", { text: message.value, fileIds: uploadEntries.value.map((entry) => entry.fileId) });
 }
 
+function ensureRecognition(): SpeechRecognition | null {
+  if (recognition) {
+    return recognition;
+  }
+  const ctor =
+    (window as Window & { webkitSpeechRecognition?: typeof SpeechRecognition }).SpeechRecognition ??
+    (window as Window & { webkitSpeechRecognition?: typeof SpeechRecognition }).webkitSpeechRecognition;
+  if (!ctor) {
+    return null;
+  }
+  recognition = new ctor();
+  recognition.lang = "zh-CN";
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+  recognition.onresult = (event: SpeechRecognitionEvent) => {
+    let finalChunk = "";
+    let interimChunk = "";
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const result = event.results[i];
+      const text = result?.[0]?.transcript ?? "";
+      if (!text.trim()) continue;
+      if (result.isFinal) {
+        finalChunk += text;
+      } else {
+        interimChunk = text;
+      }
+    }
+    if (finalChunk) {
+      bufferedMessage = message.value = appendTranscript(bufferedMessage, finalChunk);
+    } else if (interimChunk) {
+      message.value = appendTranscript(bufferedMessage, interimChunk);
+    }
+  };
+  recognition.onerror = () => {
+    listening.value = false;
+    bufferedMessage = "";
+    emit("error", "语音识别失败，请重试");
+  };
+  recognition.onend = () => {
+    if (listening.value) {
+      window.setTimeout(() => {
+        try {
+          recognition?.start();
+        } catch {
+          listening.value = false;
+        }
+      }, 200);
+    } else {
+      bufferedMessage = "";
+    }
+  };
+  return recognition;
+}
+
+function appendTranscript(base: string, addition: string): string {
+  const normalizedBase = base ?? "";
+  const normalizedAddition = addition.trim();
+  if (!normalizedAddition) {
+    return normalizedBase;
+  }
+  if (!normalizedBase) {
+    return normalizedAddition;
+  }
+  const needsSpace = !/[\s\n]$/.test(normalizedBase);
+  const prefix = needsSpace ? " " : "";
+  return `${normalizedBase}${prefix}${normalizedAddition}`;
+}
+
+function toggleVoiceInput() {
+  if (props.disabled) {
+    return;
+  }
+  if (listening.value) {
+    stopVoiceInput();
+    return;
+  }
+  const instance = ensureRecognition();
+  if (!instance) {
+    emit("error", "当前浏览器不支持语音输入");
+    return;
+  }
+  try {
+    instance.start();
+    bufferedMessage = message.value;
+    listening.value = true;
+  } catch (error) {
+    listening.value = false;
+    emit("error", "无法启动语音识别");
+  }
+}
+
+function stopVoiceInput() {
+  listening.value = false;
+  if (!recognition) {
+    return;
+  }
+  try {
+    recognition.stop();
+  } catch (error) {
+    /* noop */
+  }
+  bufferedMessage = "";
+}
+
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === "Enter" && event.ctrlKey) {
     event.preventDefault();
@@ -201,7 +324,37 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 
 function reset() {
   message.value = "";
+  stopVoiceInput();
 }
+
+onBeforeUnmount(() => {
+  stopVoiceInput();
+});
 
 defineExpose({ reset, uploadEntries });
 </script>
+
+<style scoped>
+.mic-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.4rem;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #fff;
+  color: #374151;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.mic-btn.active {
+  background: #2563eb;
+  border-color: #1d4ed8;
+  color: #fff;
+}
+
+.mic-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+</style>

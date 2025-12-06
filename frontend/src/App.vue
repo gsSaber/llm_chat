@@ -47,6 +47,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import axios from "axios";
+import { createParser, type ParsedEvent } from "eventsource-parser";
 import ConversationList from "./components/ConversationList.vue";
 import ChatWindow from "./components/ChatWindow.vue";
 import MessageInput from "./components/MessageInput.vue";
@@ -211,76 +212,36 @@ async function streamReply(payload: { text: string; fileIds: string[] }, assista
 
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
-  let buffer = "";
   let finalConversationId = conversationIdForRequest ?? null;
+  let streamClosed = false;
 
-  const processBuffer = () => {
-    let idx;
-    while ((idx = buffer.indexOf("\n\n")) !== -1) {
-      const rawEvent = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 2);
-      handleSseEvent(rawEvent);
-    }
-  };
-
-  const handleSseEvent = (chunk: string) => {
-    if (!chunk.trim()) return;
-    const lines = chunk.split(/\n/);
-    let eventType = "message";
-    let data = "";
-    for (const line of lines) {
-      if (line.startsWith("event:")) {
-        eventType = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        data += line.slice(5).replace(/^\s?/, "");
-      }
-    }
-
-    if (!data) {
-      return;
-    }
-
-    if (eventType === "meta") {
-      try {
-        const parsed = JSON.parse(data);
-        if (parsed.conversation_id) {
-          finalConversationId = parsed.conversation_id;
-          if (!activeConversationId.value) {
-            activeConversationId.value = parsed.conversation_id;
-          }
+  const parser = createParser((event: ParsedEvent) => {
+    if (event.type !== "event" || !event.data) return;
+    const name = event.event ?? "message";
+    try {
+      const payload = JSON.parse(event.data);
+      if (name === "meta" && payload.conversation_id) {
+        finalConversationId = payload.conversation_id;
+        if (!activeConversationId.value) {
+          activeConversationId.value = payload.conversation_id;
         }
-      } catch (error) {
-        console.warn("meta event parse error", error);
+      } else if (name === "token" && payload.delta && assistantMessageId) {
+        appendToMessage(assistantMessageId, payload.delta);
+      } else if (name === "done") {
+        streamClosed = true;
       }
-      return;
+    } catch (error) {
+      console.warn("sse parse error", error);
     }
+  });
 
-    if (eventType === "token") {
-      try {
-        const parsed = JSON.parse(data);
-        if (parsed.delta && assistantMessageId) {
-          appendToMessage(assistantMessageId, parsed.delta);
-        }
-      } catch (error) {
-        console.warn("token event parse error", error);
-      }
-      return;
-    }
-    if (eventType === "done") {
-      return;
-    }
-  };
-
-  while (true) {
+  while (!streamClosed) {
     const { value, done } = await reader.read();
     if (value) {
-      buffer += decoder.decode(value, { stream: true });
-      processBuffer();
+      parser.feed(decoder.decode(value, { stream: !done }));
     }
     if (done) break;
   }
-  buffer += decoder.decode();
-  processBuffer();
 
   if (!finalConversationId) {
     throw new Error("missing conversation id");

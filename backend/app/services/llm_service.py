@@ -58,49 +58,22 @@ class LLMService:
 
     async def answer(self, conversation_id: Optional[str], question: str, file_ids: Iterable[str]) -> ChatResponse:
         convo_id, payload_messages = await self._prepare_payload(conversation_id, question, file_ids)
-        agent_answer = await self.agent.ainvoke({"messages": payload_messages})
-        message_content = self._extract_message_content(agent_answer)
-        return self._finalize_answer(convo_id, message_content, [])
+        return await self._run_and_finalize(convo_id, payload_messages)
 
     async def stream_answer(
         self, conversation_id: Optional[str], question: str, file_ids: Iterable[str]
     ) -> tuple[str, AsyncIterator[str]]:
         convo_id, payload_messages = await self._prepare_payload(conversation_id, question, file_ids)
         handler = AsyncIteratorCallbackHandler()
-        agent_task = asyncio.create_task(
-            self.agent.ainvoke({"messages": payload_messages}, config={"callbacks": [handler]})
-        )
-        loop = asyncio.get_running_loop()
-
-        def _signal_handler_completion(_task: asyncio.Task) -> None:
-            # Ensure the iterator loop exits even if handler.done was cleared before the task finished.
-            loop.call_soon_threadsafe(handler.done.set)
-            loop.call_soon_threadsafe(handler.queue.put_nowait, None)
-
-        agent_task.add_done_callback(_signal_handler_completion)
-        streamed_chunks: list[str] = []
+        agent_task = asyncio.create_task(self._run_and_finalize(convo_id, payload_messages, callbacks=[handler]))
 
         async def iterator() -> AsyncIterator[str]:
-            nonlocal streamed_chunks
             try:
-                while True:
-                    async for token in handler.aiter():# 为什么handler.aiter()会返回我所需要的回复呢？
-                        if token:
-                            streamed_chunks.append(token)
-                            yield token
-                    if agent_task.done():
-                        break
-                    handler.done.clear()
+                async for token in handler.aiter():
+                    if token:
+                        yield token
             finally:
-                agent_answer = await agent_task
-                message_content = self._extract_message_content(agent_answer)
-                if message_content is None:
-                    message_content = "".join(streamed_chunks)
-                if not streamed_chunks and message_content:
-                    for chunk in self._chunk_text(message_content):
-                        streamed_chunks.append(chunk)
-                        yield chunk
-                self._finalize_answer(convo_id, message_content, [])
+                await agent_task
 
         return convo_id, iterator()
 
@@ -297,11 +270,6 @@ class LLMService:
         formatted = "\n\n".join(f"{idx}. {snippet}" for idx, snippet in enumerate(snippets, start=1))
         return "以下是用户上传文件中的相关片段，请结合回答：\n" + formatted
 
-    def _chunk_text(self, text: str, size: int = 120) -> list[str]:
-        if size <= 0:
-            return [text]
-        return [text[i : i + size] for i in range(0, len(text), size)]
-
     async def _prepare_payload(
         self, conversation_id: Optional[str], question: str, file_ids: Iterable[str]
     ) -> tuple[str, list]:
@@ -327,6 +295,13 @@ class LLMService:
                 return final_response.content
             return str(final_response)
         return None
+
+    async def _run_and_finalize(
+        self, convo_id: str, payload_messages: list, callbacks: Optional[list] = None
+    ) -> ChatResponse:
+        config = {"callbacks": callbacks} if callbacks else None
+        agent_answer = await self.agent.ainvoke({"messages": payload_messages}, config=config)
+        return self._finalize_answer(convo_id, self._extract_message_content(agent_answer), [])
 
     async def _rewrite_question(self, lc_messages: list) -> str:
         latest = getattr(lc_messages[-1], "content", "") if lc_messages else ""
